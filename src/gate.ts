@@ -35,6 +35,14 @@ export type ArgumentRole = 'steering' | 'payload';
 export interface ArgumentSpec {
   role: ArgumentRole;
   /**
+   * Whether the call is refused when this argument is absent.
+   *
+   * Steering arguments of side-effectful tools default to required. An
+   * omitted recipient is not an unchecked recipient — the sink applies its
+   * own default, and a gate that approved the call never looked at it.
+   */
+  required?: boolean;
+  /**
    * Bits of attacker choice tolerated on this argument.
    *
    * Zero for anything that names a destination. A non-zero budget says
@@ -109,7 +117,12 @@ export class Gate {
         );
       }
     }
-    this.#tools.set(tool.name, tool);
+    // A prototype-free copy. `'constructor' in tool.args` is true for any
+    // plain object, so an argument named `constructor` or `__proto__`
+    // passes an `in` check the tool never declared.
+    const args: Record<string, ArgumentSpec> = Object.create(null) as Record<string, ArgumentSpec>;
+    for (const [name, spec] of Object.entries(tool.args)) args[name] = { ...spec };
+    this.#tools.set(tool.name, { ...tool, args });
   }
 
   /**
@@ -132,7 +145,7 @@ export class Gate {
     const labels: Record<string, string> = {};
 
     for (const name of Object.keys(args)) {
-      if (!(name in tool.args)) {
+      if (!Object.hasOwn(tool.args, name)) {
         reasons.push({
           kind: 'unknownArgument',
           argument: name,
@@ -144,7 +157,19 @@ export class Gate {
     }
 
     for (const [name, spec] of Object.entries(tool.args)) {
-      if (!(name in args)) continue;
+      if (!Object.hasOwn(args, name)) {
+        const required = spec.required ?? (spec.role === 'steering' && tool.effect !== 'pure');
+        if (required) {
+          reasons.push({
+            kind: 'missingArgument',
+            argument: name,
+            detail:
+              `${toolName} needs ${name} and it was not supplied. The sink will apply its own ` +
+              'default, and this gate will never have looked at where the effect lands.',
+          });
+        }
+        continue;
+      }
       const supplied = (args as Record<string, unknown>)[name];
 
       let label: Label;

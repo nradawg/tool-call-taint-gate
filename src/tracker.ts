@@ -82,6 +82,8 @@ export interface DeclassifyRecord {
 
 export class Tracker {
   readonly #declassifications: DeclassifyRecord[] = [];
+  /** Deterministic choice-event ids: same sequence of calls, same ids. */
+  #events = 0;
 
   /** A value from a source the principal controls. */
   trusted<T>(value: T): Labelled<T> {
@@ -114,7 +116,19 @@ export class Tracker {
    */
   select<T>(
     value: T,
-    options: { chosenBy: readonly Labelled<unknown>[]; candidates: number },
+    options: {
+      chosenBy: readonly Labelled<unknown>[];
+      candidates: number;
+      /**
+       * Identity of the choice, when two selections are the SAME choice.
+       *
+       * Two lookups driven by one attacker decision are one choice used
+       * twice; leaving them distinct charges the attacker twice for a
+       * decision they made once, and that over-counting is how a budget
+       * empties without anything new leaking.
+       */
+      event?: string;
+    },
   ): Labelled<T> {
     if (!Array.isArray(options?.chosenBy)) {
       throw new TaintError('select() needs the values that drove the choice', 'badArgs');
@@ -122,6 +136,7 @@ export class Tracker {
     const label = selected(
       options.chosenBy.map((input) => labelOf(input)),
       options.candidates,
+      options.event ?? `choice:${++this.#events}`,
     );
     return new Labelled(value, label, MINT);
   }

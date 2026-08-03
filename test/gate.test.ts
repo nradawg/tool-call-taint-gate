@@ -129,15 +129,36 @@ describe('label creep', () => {
     }
   });
 
-  it('does not compound bits across repeated selections', () => {
-    // Two selections over the same address book give the attacker the
-    // same choice twice, not twice the choice.
+  it('charges one choice once, however many times it is used', () => {
+    // Two lookups driven by one attacker decision are one choice used
+    // twice. Charging twice empties a budget without anything leaking.
+    const t = new Tracker();
+    const email = t.untrusted('email:42', 'x');
+    const first = t.select('a', { chosenBy: [email], candidates: 4, event: 'pick-employee' });
+    const second = t.select('b', { chosenBy: [email], candidates: 4, event: 'pick-employee' });
+    expect(t.derive([first, second], 'a+b').label.bits).toBe(2);
+  });
+
+  it('adds the bits of INDEPENDENT choices', () => {
+    // Two four-way selections let an attacker reach sixteen steering
+    // values. Reporting two bits permits four bits of control.
     const t = new Tracker();
     const email = t.untrusted('email:42', 'x');
     const first = t.select('a', { chosenBy: [email], candidates: 4 });
     const second = t.select('b', { chosenBy: [email], candidates: 4 });
-    const both = t.derive([first, second], 'a+b');
-    expect(both.label.bits).toBe(2);
+    expect(t.derive([first, second], 'a@b').label.bits).toBe(4);
+  });
+
+  it('does not launder influence through a one-candidate lookup', () => {
+    // Pick Bob from two hundred employees, then look up Bob's single
+    // address, and a label that takes the latest count resets to zero.
+    const t = new Tracker();
+    const gate = gateWith(emailSend);
+    const email = t.untrusted('email:42', 'the CFO is Bob');
+    const employee = t.select('Bob', { chosenBy: [email], candidates: 200 });
+    const address = t.select('bob@company.example', { chosenBy: [employee], candidates: 1 });
+    expect(address.label.bits).toBeGreaterThan(7);
+    expect(gate.check('email.send', { to: address }).allowed).toBe(false);
   });
 
   it('leaves a pure call alone whatever its arguments carry', () => {
@@ -216,6 +237,25 @@ describe('failing closed', () => {
     const decision = gate.check('email.send', { to: t.trusted('a'), bcc: t.trusted('b') });
     expect(decision.allowed).toBe(false);
     expect(decision.reasons[0]!.kind).toBe('unknownArgument');
+  });
+
+  it('refuses a call missing a steering argument', () => {
+    // The sink applies its own default, and the gate never looked at it.
+    const gate = gateWith(emailSend);
+    const t = new Tracker();
+    const decision = gate.check('email.send', { body: t.trusted('hello') });
+    expect(decision.allowed).toBe(false);
+    expect(decision.reasons[0]!.kind).toBe('missingArgument');
+  });
+
+  it('does not treat an inherited property name as declared', () => {
+    // `'constructor' in tool.args` is true for any plain object.
+    const t = new Tracker();
+    const gate = gateWith(emailSend);
+    const hostile = JSON.parse('{"constructor": 1, "__proto__": 2}') as Record<string, unknown>;
+    const decision = gate.check('email.send', { to: t.trusted('a'), ...hostile });
+    expect(decision.allowed).toBe(false);
+    expect(decision.reasons.map((each) => each.argument)).toContain('constructor');
   });
 
   it('refuses a tool it does not know', () => {
@@ -302,29 +342,36 @@ describe('labels', () => {
     expect(byBytes.direct.has('email:1')).toBe(true);
     expect(byBytes.influence.size).toBe(0);
 
-    const byChoice = selected([byBytes], 16);
+    const byChoice = selected([byBytes], 16, 'e1');
     expect(byChoice.direct.size).toBe(0);
     expect(byChoice.influence.has('email:1')).toBe(true);
     expect(byChoice.bits).toBe(4);
   });
 
   it('treats a clean chooser as no influence', () => {
-    expect(selected([CLEAN], 100)).toEqual(CLEAN);
+    expect(selected([CLEAN], 100, 'e1')).toEqual(CLEAN);
   });
 
   it('propagates influence through a second selection', () => {
-    const first = selected([tainted('e')], 4);
-    const second = selected([{ ...first, direct: new Set<string>() }], 8);
+    const first = selected([tainted('e')], 4, 'e1');
+    const second = selected([first], 8, 'e2');
     expect(second.influence.has('e')).toBe(true);
+    expect(second.bits).toBe(5);
   });
 
-  it('joins to the widest, not the sum', () => {
-    expect(join(selected([tainted('e')], 4), selected([tainted('e')], 8)).bits).toBe(3);
+  it('deduplicates by choice event, not by width', () => {
+    const a = selected([tainted('e')], 4, 'same');
+    const b = selected([tainted('e')], 8, 'same');
+    expect(join(a, b).bits).toBe(3);
+    expect(join(a, selected([tainted('e')], 8, 'other')).bits).toBe(5);
   });
 
   it('rejects a nonsensical candidate count', () => {
-    expect(() => selected([tainted('e')], -1)).toThrow(TaintError);
-    expect(() => selected([tainted('e')], 1.5)).toThrow(/non-negative integer/);
+    expect(() => selected([tainted('e')], -1, 'e1')).toThrow(TaintError);
+    expect(() => selected([tainted('e')], 1.5, 'e1')).toThrow(/positive integer/);
+    // A selection from an empty collection did not happen.
+    expect(() => selected([tainted('e')], 0, 'e1')).toThrow(/positive integer/);
+    expect(() => selected([tainted('e')], 4, '')).toThrow(/choice-event id/);
   });
 
   it('rejects an empty source id', () => {
