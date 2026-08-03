@@ -82,6 +82,14 @@ export interface Decision {
   readonly reasons: readonly Readonly<BlockReason>[];
   /** Per-argument labels, for the audit log. */
   readonly labels: Readonly<Record<string, string>>;
+  /**
+   * The exact values that were checked.
+   *
+   * Pass THESE to the sink. Re-reading the handles afterwards reopens the
+   * window between approval and execution — the gate can only vouch for
+   * what it looked at.
+   */
+  readonly approved: Readonly<Record<string, unknown>>;
 }
 
 export class Gate {
@@ -143,6 +151,7 @@ export class Gate {
 
     const reasons: BlockReason[] = [];
     const labels: Record<string, string> = {};
+    const approved: Record<string, unknown> = {};
 
     for (const name of Object.keys(args)) {
       if (!Object.hasOwn(tool.args, name)) {
@@ -190,6 +199,7 @@ export class Gate {
         continue;
       }
       labels[name] = describeLabel(label);
+      approved[name] = (supplied as { unwrap?: () => unknown }).unwrap?.();
 
       if (tool.effect === 'pure' || isClean(label)) continue;
 
@@ -238,6 +248,7 @@ export class Gate {
       tool: toolName,
       reasons: Object.freeze(reasons.map((reason) => Object.freeze({ ...reason }))),
       labels: Object.freeze({ ...labels }),
+      approved: Object.freeze({ ...approved }),
     });
     this.#log.push(decision);
     return decision;

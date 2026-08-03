@@ -86,6 +86,53 @@ export function isLabelled(handle: unknown): boolean {
 const GRANT = Symbol('tool-call-taint-gate.grant');
 
 /**
+ * Capabilities this module actually issued.
+ *
+ * `instanceof` is not authentication. `Object.create(Capability.prototype)`
+ * produces an object that passes it without the guarded constructor ever
+ * running, and its `owner` is then whatever the caller assigns. Membership
+ * in a registry nothing outside can write to is the only claim that holds.
+ */
+const ISSUED = new WeakSet<object>();
+
+/**
+ * Make a value immutable, or refuse to label it.
+ *
+ * A handle stores the value by reference. Mint a trusted array, pass the
+ * gate, then push an attacker-controlled string into it before the sink
+ * reads it, and the label describes a value that no longer exists.
+ *
+ * Maps, Sets, and Dates cannot be frozen in any useful sense — `freeze`
+ * stops property assignment and leaves `.set`, `.add`, and `.setTime`
+ * working — so they are refused rather than labelled with a promise that
+ * cannot be kept.
+ */
+function immutable<T>(value: T, seen = new Set<object>()): T {
+  if (value === null || typeof value !== 'object') return value;
+  const object = value as object;
+  if (seen.has(object)) return value;
+  seen.add(object);
+
+  if (object instanceof Map || object instanceof Set || object instanceof Date) {
+    throw new TaintError(
+      `A ${object.constructor.name} cannot be frozen — Object.freeze leaves its mutators ` +
+        'working, so a label on it would describe a value that can still change after the gate ' +
+        'has approved it. Convert it to a plain object or array first.',
+      'badArgs',
+    );
+  }
+
+  Object.freeze(object);
+  for (const key of Object.getOwnPropertyNames(object)) {
+    const descriptor = Object.getOwnPropertyDescriptor(object, key);
+    // Only data properties. Reading a getter here would run caller code
+    // in the middle of minting.
+    if (descriptor && 'value' in descriptor) immutable(descriptor.value, seen);
+  }
+  return value;
+}
+
+/**
  * Authority to remove a label, held rather than asserted.
  *
  * A `by: 'user:1'` string is a claim, not a credential — any code that can
@@ -109,15 +156,16 @@ export class DeclassifyCapability {
     this.principal = principal;
     this.owner = owner;
     Object.freeze(this);
+    ISSUED.add(this);
   }
 }
 
 export interface DeclassifyRecord {
   /** Why this value stopped being untrusted. */
-  reason: string;
+  readonly reason: string;
   /** Who decided. A principal id, not a component name. */
-  by: string;
-  before: Label;
+  readonly by: string;
+  readonly before: Label;
 }
 
 /**
@@ -137,12 +185,12 @@ export class Tracker {
 
   /** A value from a source the principal controls. */
   trusted<T>(value: T): Labelled<T> {
-    return new Labelled(value, CLEAN, MINT, this);
+    return new Labelled(immutable(value), CLEAN, MINT, this);
   }
 
   /** A value whose bytes came from somewhere the principal does not control. */
   untrusted<T>(source: string, value: T): Labelled<T> {
-    return new Labelled(value, tainted(source), MINT, this);
+    return new Labelled(immutable(value), tainted(source), MINT, this);
   }
 
   /**
@@ -151,7 +199,12 @@ export class Tracker {
    * This is the easy half, and the half a byte tracker gets right.
    */
   derive<T>(inputs: readonly Labelled<unknown>[], value: T): Labelled<T> {
-    return new Labelled(value, join(...inputs.map((input) => labelOf(input))), MINT, this);
+    return new Labelled(
+      immutable(value),
+      join(...inputs.map((input) => labelOf(input))),
+      MINT,
+      this,
+    );
   }
 
   /**
@@ -201,7 +254,7 @@ export class Tracker {
           ? options.event
           : `user:${this.#id}:${options.event}`,
     );
-    return new Labelled(value, label, MINT, this);
+    return new Labelled(immutable(value), label, MINT, this);
   }
 
   /**
@@ -228,7 +281,7 @@ export class Tracker {
         'forgedLabel',
       );
     }
-    if (!(capability instanceof DeclassifyCapability) || capability.owner !== this) {
+    if (!ISSUED.has(capability as object) || capability?.owner !== this) {
       throw new TaintError(
         'Declassification needs a capability granted by this Tracker. A principal NAME is a ' +
           'claim, not a credential.',
@@ -238,7 +291,11 @@ export class Tracker {
     if (typeof options?.reason !== 'string' || options.reason.trim().length === 0) {
       throw new TaintError('Declassification needs a reason', 'badArgs');
     }
-    this.#declassifications.push({ reason: options.reason, by: capability.principal, before });
+    // Frozen on the way in. A record a caller can rewrite afterwards can
+    // be made to name a different principal for the removal of a label.
+    this.#declassifications.push(
+      Object.freeze({ reason: options.reason, by: capability.principal, before }),
+    );
     return new Labelled(handle.unwrap(), CLEAN, MINT, this);
   }
 
@@ -251,8 +308,8 @@ export class Tracker {
   }
 
   /** Everything that was declassified, in order. */
-  get declassifications(): readonly DeclassifyRecord[] {
-    return [...this.#declassifications];
+  get declassifications(): readonly Readonly<DeclassifyRecord>[] {
+    return Object.freeze([...this.#declassifications]);
   }
 }
 

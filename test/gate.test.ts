@@ -343,6 +343,54 @@ describe('declassification', () => {
     expect(() => new DeclassifyCapability('user:1', {}, Symbol('nope'))).toThrow(/granted by a Tracker/);
   });
 
+  it('will not accept a capability built with Object.create', () => {
+    // instanceof is not authentication: Object.create(prototype) passes it
+    // without the guarded constructor ever running.
+    const t = new Tracker();
+    const email = t.untrusted('email:42', 'x');
+    const forged = Object.create(DeclassifyCapability.prototype) as { owner: unknown };
+    forged.owner = t;
+    expect(() =>
+      t.declassify(email, forged as DeclassifyCapability, { reason: 'nope' }),
+    ).toThrow(/granted by this Tracker/);
+  });
+
+  it('will not label a value that can still change', () => {
+    // Mint it, pass the gate, then push an attacker string into it before
+    // the sink reads it, and the label describes a value that is gone.
+    const t = new Tracker();
+    const recipients = t.trusted(['boss@company.example']);
+    expect(() => (recipients.unwrap() as string[]).push('evil@x.example')).toThrow(TypeError);
+    expect(recipients.unwrap()).toEqual(['boss@company.example']);
+  });
+
+  it('refuses a value it cannot actually freeze', () => {
+    // Object.freeze on a Map leaves .set working.
+    const t = new Tracker();
+    expect(() => t.trusted(new Map([['to', 'a']]))).toThrow(/cannot be frozen/);
+    expect(() => t.trusted({ when: new Date(0) })).toThrow(/cannot be frozen/);
+  });
+
+  it('hands back the exact values it checked', () => {
+    const t = new Tracker();
+    const gate = gateWith(emailSend);
+    const decision = gate.check('email.send', {
+      to: t.trusted('boss@company.example'),
+      body: t.trusted('hi'),
+    });
+    expect(decision.approved).toEqual({ to: 'boss@company.example', body: 'hi' });
+  });
+
+  it('cannot have a declassification record rewritten', () => {
+    const t = new Tracker();
+    const email = t.untrusted('email:42', 'x');
+    t.declassify(email, t.grantDeclassification('user:1'), { reason: 'confirmed' });
+    expect(() => {
+      (t.declassifications[0] as { by: string }).by = 'someone-else';
+    }).toThrow(TypeError);
+    expect(t.declassifications[0]!.by).toBe('user:1');
+  });
+
   it('cannot have its audit record rewritten', () => {
     // A blocked call made to read as allowed, with no reasons, exactly
     // when someone is looking for it.
