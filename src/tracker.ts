@@ -80,9 +80,19 @@ export interface DeclassifyRecord {
   before: Label;
 }
 
+/**
+ * Distinguishes one Tracker's generated event ids from another's.
+ *
+ * Two Trackers both starting at `choice:1` means two independent choices
+ * dedupe against each other when their values are combined — and an
+ * attacker gets two decisions charged as one.
+ */
+let TRACKERS = 0;
+
 export class Tracker {
   readonly #declassifications: DeclassifyRecord[] = [];
-  /** Deterministic choice-event ids: same sequence of calls, same ids. */
+  readonly #id = ++TRACKERS;
+  /** Deterministic within a Tracker: same sequence of calls, same ids. */
   #events = 0;
 
   /** A value from a source the principal controls. */
@@ -136,7 +146,11 @@ export class Tracker {
     const label = selected(
       options.chosenBy.map((input) => labelOf(input)),
       options.candidates,
-      options.event ?? `choice:${++this.#events}`,
+      // Namespaced, and disjoint from anything a caller can supply — a
+      // caller passing `choice:1` must not collide with a generated one.
+      options.event === undefined
+        ? `auto:${this.#id}:${++this.#events}`
+        : `user:${options.event}`,
     );
     return new Labelled(value, label, MINT);
   }

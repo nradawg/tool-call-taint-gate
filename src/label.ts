@@ -32,11 +32,51 @@ export class TaintError extends Error {
   }
 }
 
-export interface Label {
-  /** Untrusted sources whose BYTES are present in the value. */
-  readonly direct: ReadonlySet<string>;
-  /** Untrusted sources that chose WHICH value this is. */
-  readonly influence: ReadonlySet<string>;
+/**
+ * A label, immutable in fact rather than by convention.
+ *
+ * `Object.freeze` on a Set freezes the Set OBJECT and not its contents —
+ * `.clear()` still works. A consumer holding a label could therefore empty
+ * `direct`, make `isClean` return true, and walk an attacker-controlled
+ * recipient straight past the gate. So the state lives in private frozen
+ * arrays and every view of it is a fresh copy.
+ */
+export class Label {
+  readonly #direct: readonly string[];
+  readonly #influence: readonly string[];
+  readonly #choices: readonly (readonly [string, number])[];
+  readonly #bits: number;
+
+  /** @internal */
+  constructor(
+    direct: readonly string[],
+    influence: readonly string[],
+    choices: readonly (readonly [string, number])[],
+  ) {
+    this.#direct = Object.freeze([...new Set(direct)].sort());
+    this.#influence = Object.freeze([...new Set(influence)].sort());
+    this.#choices = Object.freeze(
+      [...new Map(choices.map((each) => [each[0], each[1]] as const))]
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+        .map((each) => Object.freeze(each) as readonly [string, number]),
+    );
+    this.#bits =
+      this.#direct.length > 0
+        ? Number.POSITIVE_INFINITY
+        : this.#choices.reduce((sum, [, bits]) => sum + bits, 0);
+    Object.freeze(this);
+  }
+
+  /** Untrusted sources whose BYTES are present in the value. A fresh copy. */
+  get direct(): ReadonlySet<string> {
+    return new Set(this.#direct);
+  }
+
+  /** Untrusted sources that chose WHICH value this is. A fresh copy. */
+  get influence(): ReadonlySet<string> {
+    return new Set(this.#influence);
+  }
+
   /**
    * Every distinct choice an attacker made, by event id, with its width.
    *
@@ -46,71 +86,56 @@ export interface Label {
    * and adding there charges an attacker twice for nothing. Only an
    * identity per choice event tells those apart.
    */
-  readonly choices: ReadonlyMap<string, number>;
+  get choices(): ReadonlyMap<string, number> {
+    return new Map(this.#choices);
+  }
+
   /** Total bits of attacker choice. Infinite when bytes flowed directly. */
-  readonly bits: number;
+  get bits(): number {
+    return this.#bits;
+  }
+
+  /** @internal — no allocation, for the gate's hot path. */
+  get directList(): readonly string[] {
+    return this.#direct;
+  }
+
+  /** @internal */
+  get influenceList(): readonly string[] {
+    return this.#influence;
+  }
+
+  /** @internal */
+  get choiceList(): readonly (readonly [string, number])[] {
+    return this.#choices;
+  }
 }
 
-export const CLEAN: Label = Object.freeze({
-  direct: Object.freeze(new Set<string>()),
-  influence: Object.freeze(new Set<string>()),
-  choices: Object.freeze(new Map<string, number>()),
-  bits: 0,
-});
+export const CLEAN: Label = new Label([], [], []);
 
 export function isClean(label: Label): boolean {
-  return label.direct.size === 0 && label.influence.size === 0;
-}
-
-function union(a: ReadonlySet<string>, b: ReadonlySet<string>): ReadonlySet<string> {
-  if (a.size === 0) return b;
-  if (b.size === 0) return a;
-  return Object.freeze(new Set([...a, ...b]));
-}
-
-function totalBits(direct: ReadonlySet<string>, choices: ReadonlyMap<string, number>): number {
-  if (direct.size > 0) return Number.POSITIVE_INFINITY;
-  let sum = 0;
-  for (const bits of choices.values()) sum += bits;
-  return sum;
-}
-
-function build(
-  direct: ReadonlySet<string>,
-  influence: ReadonlySet<string>,
-  choices: ReadonlyMap<string, number>,
-): Label {
-  return Object.freeze({
-    direct,
-    influence,
-    choices: Object.freeze(choices),
-    bits: totalBits(direct, choices),
-  });
+  return label.directList.length === 0 && label.influenceList.length === 0;
 }
 
 /**
  * Combine labels for a value derived from several others.
  *
- * Bits take the MAXIMUM rather than the sum. Two independent selections
- * over the same address book do not give an attacker twice the choice of
- * recipient — they give the same choice, twice. Summing is how a budget
- * that starts generous becomes exhausted by turn three without anything
- * new being leaked.
+ * Widths take the maximum PER EVENT and then sum across events. Two
+ * independent selections compose into a wider space and their bits add;
+ * the same selection used twice is one decision and is charged once.
  */
 export function join(...labels: readonly Label[]): Label {
-  let direct: ReadonlySet<string> = CLEAN.direct;
-  let influence: ReadonlySet<string> = CLEAN.influence;
+  const direct: string[] = [];
+  const influence: string[] = [];
   const choices = new Map<string, number>();
   for (const label of labels) {
-    direct = union(direct, label.direct);
-    influence = union(influence, label.influence);
-    for (const [event, bits] of label.choices) {
-      // Same event seen twice is one choice, not two. Different events
-      // are independent, and their widths multiply — so their bits add.
+    direct.push(...label.directList);
+    influence.push(...label.influenceList);
+    for (const [event, bits] of label.choiceList) {
       choices.set(event, Math.max(choices.get(event) ?? 0, bits));
     }
   }
-  return build(direct, influence, choices);
+  return new Label(direct, influence, [...choices]);
 }
 
 /**
@@ -137,17 +162,19 @@ export function selected(
     throw new TaintError('A selection needs a choice-event id', 'badArgs');
   }
   const combined = join(...chooser);
-  const source = union(combined.direct, combined.influence);
-  if (source.size === 0) return CLEAN;
+  if (isClean(combined)) return CLEAN;
 
-  // The prior choices are KEPT. Letting a selection replace them means an
-  // attacker picks Bob from two hundred employees, then looks up Bob's one
-  // address, and the label resets to zero bits — the influence laundered
-  // through a lookup that had no choice to make.
-  const choices = new Map(combined.choices);
-  // A choice between one thing is not a choice.
-  if (candidates > 1) choices.set(event, Math.log2(candidates));
-  return build(CLEAN.direct, source, choices);
+  // The prior choices are KEPT, and a repeated event only ever widens.
+  // Letting a selection replace them means an attacker picks Bob from two
+  // hundred employees, then looks up Bob's one address, and the label
+  // resets to zero bits — influence laundered through a lookup that had no
+  // choice to make. Overwriting a reused event does the same thing more
+  // quietly: an 8-bit choice re-recorded as a 1-bit one.
+  const choices = new Map(combined.choiceList);
+  if (candidates > 1) {
+    choices.set(event, Math.max(choices.get(event) ?? 0, Math.log2(candidates)));
+  }
+  return new Label([], [...combined.directList, ...combined.influenceList], [...choices]);
 }
 
 /** Untrusted bytes: the source is known, the choice is unbounded. */
@@ -155,16 +182,16 @@ export function tainted(source: string): Label {
   if (typeof source !== 'string' || source.length === 0) {
     throw new TaintError('An untrusted value needs a non-empty source id', 'badArgs');
   }
-  return build(Object.freeze(new Set([source])), CLEAN.influence, new Map());
+  return new Label([source], [], []);
 }
 
 export function describeLabel(label: Label): string {
   if (isClean(label)) return 'clean';
   const parts: string[] = [];
-  if (label.direct.size > 0) parts.push(`bytes from ${[...label.direct].sort().join(', ')}`);
-  if (label.influence.size > 0) {
+  if (label.directList.length > 0) parts.push(`bytes from ${label.directList.join(', ')}`);
+  if (label.influenceList.length > 0) {
     const bits = Number.isFinite(label.bits) ? label.bits.toFixed(1) : '∞';
-    parts.push(`chosen by ${[...label.influence].sort().join(', ')} (${bits} bits)`);
+    parts.push(`chosen by ${label.influenceList.join(', ')} (${bits} bits)`);
   }
   return parts.join('; ');
 }

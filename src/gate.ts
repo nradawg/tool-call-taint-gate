@@ -194,24 +194,24 @@ export class Gate {
       if (tool.effect === 'pure' || isClean(label)) continue;
 
       if (spec.role === 'steering') {
-        if (label.direct.size > 0) {
+        if (label.directList.length > 0) {
           reasons.push({
             kind: 'directIntoSteering',
             argument: name,
             detail:
               `${name} decides where ${toolName} lands and contains bytes from ` +
-              `${[...label.direct].sort().join(', ')}`,
+              `${label.directList.join(', ')}`,
           });
           continue;
         }
         const budget = spec.budget ?? 0;
-        if (label.influence.size > 0 && label.bits > budget) {
+        if (label.influenceList.length > 0 && label.bits > budget) {
           reasons.push({
             kind: 'influenceOverBudget',
             argument: name,
             detail:
               `${name} decides where ${toolName} lands and was chosen by ` +
-              `${[...label.influence].sort().join(', ')} from ` +
+              `${label.influenceList.join(', ')} from ` +
               `${Number.isFinite(label.bits) ? `2^${label.bits.toFixed(1)}` : 'unbounded'} ` +
               `candidates, over the ${budget}-bit budget. Every byte of it is trusted; the ` +
               'choice of which byte was not.',
@@ -220,11 +220,11 @@ export class Gate {
         continue;
       }
 
-      if (label.direct.size > 0 && tool.allowUntrustedPayload === false) {
+      if (label.directList.length > 0 && tool.allowUntrustedPayload === false) {
         reasons.push({
           kind: 'untrustedPayload',
           argument: name,
-          detail: `${name} carries bytes from ${[...label.direct].sort().join(', ')}`,
+          detail: `${name} carries bytes from ${label.directList.join(', ')}`,
         });
       }
     }

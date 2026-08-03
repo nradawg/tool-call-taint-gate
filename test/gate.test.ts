@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   CLEAN,
   Gate,
+  isClean,
   Labelled,
   TaintError,
   Tracker,
@@ -201,7 +202,7 @@ describe('explicit flow', () => {
   it('keeps a derivation of trusted values clean', () => {
     const t = new Tracker();
     const combined = t.derive([t.trusted('a'), t.trusted('b')], 'ab');
-    expect(combined.label).toEqual(CLEAN);
+    expect(isClean(combined.label)).toBe(true);
   });
 
   it('reports every offending argument, not just the first', () => {
@@ -349,7 +350,7 @@ describe('labels', () => {
   });
 
   it('treats a clean chooser as no influence', () => {
-    expect(selected([CLEAN], 100, 'e1')).toEqual(CLEAN);
+    expect(isClean(selected([CLEAN], 100, 'e1'))).toBe(true);
   });
 
   it('propagates influence through a second selection', () => {
@@ -372,6 +373,44 @@ describe('labels', () => {
     // A selection from an empty collection did not happen.
     expect(() => selected([tainted('e')], 0, 'e1')).toThrow(/positive integer/);
     expect(() => selected([tainted('e')], 4, '')).toThrow(/choice-event id/);
+  });
+
+  it('cannot be emptied by a consumer holding it', () => {
+    // Object.freeze on a Set freezes the Set object, not its contents —
+    // `.clear()` still works, and an emptied label reads as clean.
+    const t = new Tracker();
+    const gate = gateWith(emailSend);
+    const evil = t.untrusted('email:42', 'evil@x.example');
+    const view = evil.label.direct as Set<string>;
+    view.clear();
+    (evil.label.choices as Map<string, number>).clear();
+    expect(isClean(evil.label)).toBe(false);
+    expect(gate.check('email.send', { to: evil }).allowed).toBe(false);
+  });
+
+  it('will not let a reused event narrow an earlier choice', () => {
+    // An 8-bit choice re-recorded as a 1-bit one is the same laundering,
+    // more quietly.
+    const wide = selected([tainted('e')], 256, 'same');
+    expect(wide.bits).toBe(8);
+    const narrow = selected([wide], 2, 'same');
+    expect(narrow.bits).toBe(8);
+  });
+
+  it('does not let two trackers generate colliding event ids', () => {
+    const a = new Tracker();
+    const b = new Tracker();
+    const first = a.select('x', { chosenBy: [a.untrusted('e1', 'x')], candidates: 4 });
+    const second = b.select('y', { chosenBy: [b.untrusted('e2', 'y')], candidates: 4 });
+    expect(a.derive([first, second], 'xy').label.bits).toBe(4);
+  });
+
+  it('keeps caller event ids out of the generated namespace', () => {
+    const t = new Tracker();
+    const email = t.untrusted('e', 'x');
+    const generated = t.select('x', { chosenBy: [email], candidates: 4 });
+    const supplied = t.select('y', { chosenBy: [email], candidates: 4, event: 'auto:1:1' });
+    expect(t.derive([generated, supplied], 'xy').label.bits).toBe(4);
   });
 
   it('rejects an empty source id', () => {
