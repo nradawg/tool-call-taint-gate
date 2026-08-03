@@ -25,7 +25,7 @@
  */
 
 import { describeLabel, isClean, TaintError, type Label } from './label.js';
-import { labelOf, type Labelled } from './tracker.js';
+import { labelOf, valueOf, type Labelled } from './tracker.js';
 
 /** What a call does to the world. `pure` touches nothing outside itself. */
 export type Effect = 'pure' | 'read' | 'write' | 'external';
@@ -199,7 +199,10 @@ export class Gate {
         continue;
       }
       labels[name] = describeLabel(label);
-      approved[name] = (supplied as { unwrap?: () => unknown }).unwrap?.();
+      // From the registry, never through the handle's own method — an own
+      // `unwrap` property shadows the class method, and then the gate
+      // authenticates one object and records another's answer.
+      approved[name] = valueOf(supplied);
 
       if (tool.effect === 'pure' || isClean(label)) continue;
 

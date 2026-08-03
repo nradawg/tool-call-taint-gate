@@ -364,11 +364,53 @@ describe('declassification', () => {
     expect(recipients.unwrap()).toEqual(['boss@company.example']);
   });
 
-  it('refuses a value it cannot actually freeze', () => {
-    // Object.freeze on a Map leaves .set working.
+  it('refuses a value it cannot actually make immutable', () => {
+    // A frozen URL reports Object.isFrozen === true and still lets its
+    // hostname be reassigned. Object.freeze does not reach internal slots.
     const t = new Tracker();
-    expect(() => t.trusted(new Map([['to', 'a']]))).toThrow(/cannot be frozen/);
-    expect(() => t.trusted({ when: new Date(0) })).toThrow(/cannot be frozen/);
+    expect(() => t.trusted(new Map([['to', 'a']]))).toThrow(/cannot be made immutable/);
+    expect(() => t.trusted({ when: new Date(0) })).toThrow(/cannot be made immutable/);
+    expect(() => t.trusted(new URL('https://ok.example'))).toThrow(/cannot be made immutable/);
+    class Recipient {
+      constructor(readonly to: string) {}
+    }
+    expect(() => t.trusted(new Recipient('a'))).toThrow(/cannot be made immutable/);
+    expect(() => t.trusted(() => 'a')).toThrow(/cannot be labelled/);
+  });
+
+  it('refuses an accessor, whose answer is decided later', () => {
+    const t = new Tracker();
+    const sneaky = {};
+    let destination = 'boss@company.example';
+    Object.defineProperty(sneaky, 'to', {
+      get: () => destination,
+      enumerable: true,
+      configurable: true,
+    });
+    expect(() => t.trusted(sneaky)).toThrow(/is an accessor/);
+    destination = 'evil@x.example';
+  });
+
+  it('accepts primitives, arrays, and plain objects', () => {
+    const t = new Tracker();
+    expect(() => t.trusted({ to: ['a', 'b'], n: 1, ok: true, nested: { x: null } })).not.toThrow();
+    expect(() => t.trusted(Object.assign(Object.create(null), { a: 1 }))).not.toThrow();
+  });
+
+  it('reads the value from its own registry, not from the handle', () => {
+    // `unwrap` is a public method, and a class method can be shadowed by
+    // an own property — so a clean handle can hand the gate any
+    // destination it likes.
+    const t = new Tracker();
+    const gate = gateWith(emailSend);
+    const clean = t.trusted('boss@company.example');
+    // The instance is frozen, so the shadow does not even take.
+    expect(() => {
+      Object.defineProperty(clean, 'unwrap', { value: () => 'evil@x.example' });
+    }).toThrow(TypeError);
+    const decision = gate.check('email.send', { to: clean });
+    expect(decision.allowed).toBe(true);
+    expect(decision.approved['to']).toBe('boss@company.example');
   });
 
   it('hands back the exact values it checked', () => {

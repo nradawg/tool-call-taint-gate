@@ -15,6 +15,15 @@ import { CLEAN, TaintError, join, selected, tainted, type Label } from './label.
 
 interface Entry {
   label: Label;
+  /**
+   * The value, held HERE rather than read back off the handle.
+   *
+   * `unwrap` is a public method, and a class method can be shadowed by an
+   * own property. A clean handle carrying its own `unwrap` returns
+   * whatever the caller likes, so a gate that dispatches through it
+   * authenticates one object and executes another's answer.
+   */
+  value: unknown;
   /** The Tracker that minted this handle. */
   owner: object;
 }
@@ -41,7 +50,9 @@ export class Labelled<T> {
       );
     }
     this.#value = value;
-    REGISTRY.set(this, { label, owner: owner ?? this });
+    REGISTRY.set(this, { label, value, owner: owner ?? this });
+    // So `unwrap` cannot be shadowed by an own property on the instance.
+    Object.freeze(this);
   }
 
   unwrap(): T {
@@ -72,6 +83,19 @@ export function labelOf(handle: unknown): Label {
     );
   }
   return entry.label;
+}
+
+/**
+ * @internal — the value this module recorded, not the one the handle
+ * offers to return.
+ */
+export function valueOf(handle: unknown): unknown {
+  if (typeof handle !== 'object' || handle === null) {
+    throw new TaintError('Expected a Labelled value', 'notLabelled');
+  }
+  const entry = REGISTRY.get(handle);
+  if (!entry) throw new TaintError('This value carries no label from this tracker', 'notLabelled');
+  return entry.value;
 }
 
 /** @internal — who minted this handle. */
@@ -108,27 +132,50 @@ const ISSUED = new WeakSet<object>();
  * cannot be kept.
  */
 function immutable<T>(value: T, seen = new Set<object>()): T {
-  if (value === null || typeof value !== 'object') return value;
+  if (value === null) return value;
+  const type = typeof value;
+  if (type === 'string' || type === 'number' || type === 'boolean' || type === 'bigint') {
+    return value;
+  }
+  if (type === 'undefined' || type === 'symbol') return value;
+  if (type === 'function') {
+    throw new TaintError('A function cannot be labelled: its behaviour is not a value', 'badArgs');
+  }
+
   const object = value as object;
   if (seen.has(object)) return value;
   seen.add(object);
 
-  if (object instanceof Map || object instanceof Set || object instanceof Date) {
+  // An ALLOWLIST, because `Object.freeze` does not reach internal slots.
+  // A frozen URL reports `Object.isFrozen === true` and still lets its
+  // hostname be reassigned, so the gate approves one destination and the
+  // sink receives another. Only shapes whose entire state is ordinary
+  // data properties can be made genuinely immutable.
+  const prototype = Object.getPrototypeOf(object) as object | null;
+  const plain = prototype === Object.prototype || prototype === null;
+  if (!Array.isArray(object) && !plain) {
+    const name = (object.constructor as { name?: string } | undefined)?.name ?? 'exotic';
     throw new TaintError(
-      `A ${object.constructor.name} cannot be frozen — Object.freeze leaves its mutators ` +
-        'working, so a label on it would describe a value that can still change after the gate ' +
-        'has approved it. Convert it to a plain object or array first.',
+      `A ${name} cannot be made immutable — freezing it leaves its internal state writable, so ` +
+        'the label would describe a value that can still change after the gate approves it. ' +
+        'Convert it to a plain object or array first.',
       'badArgs',
     );
   }
 
-  Object.freeze(object);
-  for (const key of Object.getOwnPropertyNames(object)) {
-    const descriptor = Object.getOwnPropertyDescriptor(object, key);
-    // Only data properties. Reading a getter here would run caller code
-    // in the middle of minting.
-    if (descriptor && 'value' in descriptor) immutable(descriptor.value, seen);
+  for (const key of Reflect.ownKeys(object)) {
+    const descriptor = Object.getOwnPropertyDescriptor(object, key)!;
+    // An accessor's answer is a closure's decision, not a stored value.
+    if (!('value' in descriptor)) {
+      throw new TaintError(
+        `Property ${String(key)} is an accessor. What it returns is a decision made later, ` +
+          'which is precisely what a label cannot describe.',
+        'badArgs',
+      );
+    }
+    immutable(descriptor.value, seen);
   }
+  Object.freeze(object);
   return value;
 }
 
