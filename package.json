@@ -1,0 +1,36 @@
+{
+  "name": "tool-call-taint-gate",
+  "version": "0.1.0",
+  "description": "Deterministic gate blocking side-effectful tool calls whose arguments were influenced by untrusted content — including implicit flow, without label creep bricking the agent.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc",
+    "prepack": "npm run build",
+    "test": "vitest run"
+  },
+  "keywords": [
+    "prompt-injection",
+    "taint",
+    "agent",
+    "tool-calls",
+    "security",
+    "information-flow"
+  ],
+  "author": "Nick Raddon",
+  "license": "MIT",
+  "engines": {
+    "node": ">=18"
+  },
+  "devDependencies": {
+    "@types/node": "^26.1.2",
+    "typescript": "^5.5.0",
+    "vitest": "^2.0.0"
+  }
+}
