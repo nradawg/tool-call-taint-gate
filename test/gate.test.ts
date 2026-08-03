@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   CLEAN,
+  DeclassifyCapability,
   Gate,
   isClean,
+  sharedChoice,
   Labelled,
   TaintError,
   Tracker,
@@ -299,8 +301,9 @@ describe('declassification', () => {
   it('clears a label on the record', () => {
     const t = new Tracker();
     const gate = gateWith(emailSend);
+    const capability = t.grantDeclassification('user:1');
     const email = t.untrusted('email:42', 'bob@company.example');
-    const confirmed = t.declassify(email, { reason: 'user confirmed recipient', by: 'user:1' });
+    const confirmed = t.declassify(email, capability, { reason: 'user confirmed recipient' });
     expect(gate.check('email.send', { to: confirmed }).allowed).toBe(true);
     expect(t.declassifications).toHaveLength(1);
     expect(t.declassifications[0]!.by).toBe('user:1');
@@ -309,9 +312,66 @@ describe('declassification', () => {
 
   it('will not declassify anonymously', () => {
     const t = new Tracker();
+    const capability = t.grantDeclassification('user:1');
     const email = t.untrusted('email:42', 'x');
-    expect(() => t.declassify(email, { reason: '', by: 'user:1' })).toThrow(/needs a reason/);
-    expect(() => t.declassify(email, { reason: 'ok', by: '  ' })).toThrow(/needs a principal/);
+    expect(() => t.declassify(email, capability, { reason: '' })).toThrow(/needs a reason/);
+    expect(() => t.grantDeclassification('  ')).toThrow(/needs a principal/);
+  });
+
+  it('will not accept a capability from another Tracker', () => {
+    // A principal NAME is a claim; the capability has to be handed over.
+    const owner = new Tracker();
+    const other = new Tracker();
+    const email = owner.untrusted('email:42', 'x');
+    expect(() =>
+      owner.declassify(email, other.grantDeclassification('user:1'), { reason: 'nope' }),
+    ).toThrow(/granted by this Tracker/);
+  });
+
+  it('will not let a fresh Tracker declassify another one\'s handle', () => {
+    // Otherwise any component holding a handle constructs a Tracker,
+    // clears the label, and walks it past a zero-budget gate.
+    const owner = new Tracker();
+    const attacker = new Tracker();
+    const email = owner.untrusted('email:42', 'evil@x.example');
+    expect(() =>
+      attacker.declassify(email, attacker.grantDeclassification('user:1'), { reason: 'mine now' }),
+    ).toThrow(/labelled by a different Tracker/);
+  });
+
+  it('will not let a capability be constructed directly', () => {
+    expect(() => new DeclassifyCapability('user:1', {}, Symbol('nope'))).toThrow(/granted by a Tracker/);
+  });
+
+  it('cannot have its audit record rewritten', () => {
+    // A blocked call made to read as allowed, with no reasons, exactly
+    // when someone is looking for it.
+    const t = new Tracker();
+    const gate = gateWith(emailSend);
+    const decision = gate.check('email.send', { to: t.untrusted('e', 'x') });
+    expect(() => {
+      (decision as { allowed: boolean }).allowed = true;
+    }).toThrow(TypeError);
+    expect(gate.log[0]!.allowed).toBe(false);
+    expect(gate.log[0]!.reasons).toHaveLength(1);
+  });
+
+  it('namespaces caller event ids per Tracker', () => {
+    // Two components both saying `pick` have not made the same decision.
+    const a = new Tracker();
+    const b = new Tracker();
+    const first = a.select('x', { chosenBy: [a.untrusted('e1', 'x')], candidates: 4, event: 'pick' });
+    const second = b.select('y', { chosenBy: [b.untrusted('e2', 'y')], candidates: 4, event: 'pick' });
+    expect(a.derive([first, second], 'xy').label.bits).toBe(4);
+  });
+
+  it('lets a shared choice be declared deliberately', () => {
+    const a = new Tracker();
+    const b = new Tracker();
+    const id = sharedChoice('pick-employee');
+    const first = a.select('x', { chosenBy: [a.untrusted('e1', 'x')], candidates: 4, event: id });
+    const second = b.select('y', { chosenBy: [b.untrusted('e2', 'y')], candidates: 4, event: id });
+    expect(a.derive([first, second], 'xy').label.bits).toBe(2);
   });
 
   it('logs every decision in order', () => {

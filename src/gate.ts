@@ -77,11 +77,11 @@ export interface BlockReason {
 }
 
 export interface Decision {
-  allowed: boolean;
-  tool: string;
-  reasons: BlockReason[];
+  readonly allowed: boolean;
+  readonly tool: string;
+  readonly reasons: readonly Readonly<BlockReason>[];
   /** Per-argument labels, for the audit log. */
-  labels: Record<string, string>;
+  readonly labels: Readonly<Record<string, string>>;
 }
 
 export class Gate {
@@ -229,13 +229,22 @@ export class Gate {
       }
     }
 
-    const decision: Decision = { allowed: reasons.length === 0, tool: toolName, reasons, labels };
+    // Deeply frozen before it is stored OR returned. A retained audit
+    // record that the caller can still edit is not a record: a blocked
+    // call can be made to read as allowed, with no reasons, exactly when
+    // someone is looking for it.
+    const decision: Decision = Object.freeze({
+      allowed: reasons.length === 0,
+      tool: toolName,
+      reasons: Object.freeze(reasons.map((reason) => Object.freeze({ ...reason }))),
+      labels: Object.freeze({ ...labels }),
+    });
     this.#log.push(decision);
     return decision;
   }
 
   /** Every decision, in order, for the audit trail. */
   get log(): readonly Decision[] {
-    return [...this.#log];
+    return Object.freeze([...this.#log]);
   }
 }
