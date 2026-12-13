@@ -84,6 +84,8 @@ The rule is the conservative one, on purpose:
 - **A pinned value is a selection among the pins.** If the model writes exactly a value the principal named, the most an injection did was pick which pin. One pin is zero bits and passes; two is one bit and needs a `budget` that says so. Exact match only — `Alice@corp.example` is not the pin.
 - **An argument that is already a `Labelled` handle is left alone**, so a `tracker.select` over an address book, or a declassified confirmation, overrides the context rule for that argument.
 
+- **A tool name the model invented is denied, not thrown.** `gate.check` throws for an unregistered tool, because code naming a tool it never registered has a bug. A model naming one has written a string, so `session.check` (and `gate.decide`) return an `unknownTool` denial instead of handing an injection a way to crash the loop.
+
 The gate stays sink-relative, which is what keeps this from being the label creep above: twenty-five observations in, a tainted body still goes to the pinned recipient, and a recipient the model made up still does not.
 
 `toolCallsFromAnthropic` reads `tool_use` blocks. `toolCallsFromOpenAI` reads Chat Completions `tool_calls` and Responses API `function_call` items, and parses the JSON string in `arguments` — refusing, not repairing, one that does not parse.
@@ -152,7 +154,7 @@ Five rounds, and every finding was a way to make an attacker-chosen value look c
 
 ```bash
 npm install
-npm test          # 75 tests: implicit flow, label creep, laundering, forgery, mutation, sessions
+npm test          # 76 tests: implicit flow, label creep, laundering, forgery, mutation, sessions
 npm run example   # the agent loop above, end to end
 ```
 

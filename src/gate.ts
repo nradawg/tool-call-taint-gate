@@ -68,10 +68,12 @@ export type BlockKind =
   | 'untrustedPayload'
   | 'unknownArgument'
   | 'missingArgument'
-  | 'unlabelledArgument';
+  | 'unlabelledArgument'
+  | 'unknownTool';
 
 export interface BlockReason {
   kind: BlockKind;
+  /** The offending argument. Empty for `unknownTool`, which names none. */
   argument: string;
   detail: string;
 }
@@ -256,6 +258,45 @@ export class Gate {
       reasons: Object.freeze(reasons.map((reason) => Object.freeze({ ...reason }))),
       labels: Object.freeze({ ...labels }),
       approved: Object.freeze({ ...approved }),
+    });
+    this.#log.push(decision);
+    return decision;
+  }
+
+  /** Whether a tool by this name was registered. */
+  has(toolName: string): boolean {
+    return typeof toolName === 'string' && this.#tools.has(toolName);
+  }
+
+  /**
+   * Decide a call whose tool NAME did not come from the caller.
+   *
+   * `check` throws for an unregistered tool, because code that names a
+   * tool it never registered has a bug. A model that names one has not hit
+   * a bug — it has written a string, and a throw there lets whoever steers
+   * the model take the loop down. So this refuses instead: a denial with
+   * nothing approved, on the record like any other.
+   */
+  decide(toolName: string, args: Readonly<Record<string, unknown>>): Decision {
+    if (typeof toolName === 'string' && this.#tools.has(toolName)) {
+      return this.check(toolName, args);
+    }
+    const tool = String(toolName);
+    const decision: Decision = Object.freeze({
+      allowed: false,
+      tool,
+      reasons: Object.freeze([
+        Object.freeze({
+          kind: 'unknownTool' as const,
+          argument: '',
+          detail:
+            `No tool named ${JSON.stringify(tool)} is registered. An unregistered tool has no ` +
+            'declared argument roles, so nothing can be said about its arguments and the call ' +
+            'is refused.',
+        }),
+      ]),
+      labels: Object.freeze({}),
+      approved: Object.freeze({}),
     });
     this.#log.push(decision);
     return decision;

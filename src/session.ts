@@ -156,7 +156,7 @@ export class Session {
   readonly #pins = new Map<string, Map<string, Pin[]>>();
 
   constructor(gate: Gate, options: SessionOptions = {}) {
-    if (typeof gate?.check !== 'function') {
+    if (typeof gate?.check !== 'function' || typeof gate?.decide !== 'function') {
       throw new TaintError('A Session needs the Gate that decides its calls', 'badArgs');
     }
     this.#gate = gate;
@@ -232,11 +232,17 @@ export class Session {
    * untouched, so a value whose provenance IS known — `tracker.select`
    * over an address book, a declassified confirmation — overrides the
    * context rule for that argument.
+   *
+   * A tool name the gate does not know is denied (`unknownTool`), not
+   * thrown: the model chose the name, and it can choose a wrong one.
    */
   check(call: ToolCall): Decision {
     if (!isRecord(call) || typeof call.name !== 'string' || !isRecord(call.args)) {
       throw new TaintError('check() needs a tool call with a name and an args object', 'badArgs');
     }
+    // The model wrote the name too. One it invented is a refused call, not
+    // an exception — and it is refused before its arguments are touched.
+    if (!this.#gate.has(call.name)) return this.#gate.decide(call.name, {});
     const pins = this.#pins.get(call.name);
     // Prototype-free, so an argument the model named `__proto__` is an
     // argument the gate sees rather than a prototype it silently set.
@@ -261,6 +267,6 @@ export class Session {
           ? this.tracker.trusted(owned)
           : this.tracker.derive(this.#observed, owned);
     }
-    return this.#gate.check(call.name, labelled);
+    return this.#gate.decide(call.name, labelled);
   }
 }
