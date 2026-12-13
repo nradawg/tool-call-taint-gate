@@ -150,8 +150,12 @@ export class Gate {
     }
 
     const reasons: BlockReason[] = [];
-    const labels: Record<string, string> = {};
-    const approved: Record<string, unknown> = {};
+    // Prototype-free while they are filled. On a plain object,
+    // `approved['__proto__'] = value` assigns a prototype instead of a
+    // property, so a tool that declares an argument by that name would be
+    // approved with the argument missing from both the record and the call.
+    const labels = Object.create(null) as Record<string, string>;
+    const approved = Object.create(null) as Record<string, unknown>;
 
     for (const name of Object.keys(args)) {
       if (!Object.hasOwn(tool.args, name)) {

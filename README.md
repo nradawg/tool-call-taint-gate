@@ -58,12 +58,45 @@ Arguments do different jobs, and the tool has to say which:
 
 So forwarding an untrusted email to a recipient the user named is allowed, forever, however many turns in. Sending a trusted template to a recipient an email chose is refused the first time. Neither decision depends on how long the conversation has been running — which is exactly what stops the labels creeping.
 
+## In a real agent loop
+
+`Tracker` wants to be told where every value came from. A tool-calling loop cannot say: the model reads a transcript and writes a JSON object, and nothing records which sentence made it write which field. What *can* be known is what the model had read when it wrote. `Session` labels by that.
+
+```ts
+import { Gate, Session, toolCallsFromAnthropic } from 'tool-call-taint-gate';
+
+const session = new Session(gate);
+session.pin('email.send', 'to', ['alice@corp.example']);   // the user named her
+
+// after every tool result the principal did not write, before the next model turn:
+session.observe(`inbox:${id}`, toolResult);
+
+for (const call of toolCallsFromAnthropic(response)) {      // or toolCallsFromOpenAI
+  const decision = session.check(call);
+  if (decision.allowed) await run(call.name, decision.approved);
+}
+```
+
+The rule is the conservative one, on purpose:
+
+- **Before anything untrusted is observed**, the model has seen only the principal, and its arguments are the principal's request restated. Trusted.
+- **After**, every argument the model writes is treated as derived from everything it has read. A scan for the email's text in the argument would be cheaper and would miss *"send it to eve at evil dot example"*.
+- **A pinned value is a selection among the pins.** If the model writes exactly a value the principal named, the most an injection did was pick which pin. One pin is zero bits and passes; two is one bit and needs a `budget` that says so. Exact match only — `Alice@corp.example` is not the pin.
+- **An argument that is already a `Labelled` handle is left alone**, so a `tracker.select` over an address book, or a declassified confirmation, overrides the context rule for that argument.
+
+The gate stays sink-relative, which is what keeps this from being the label creep above: twenty-five observations in, a tainted body still goes to the pinned recipient, and a recipient the model made up still does not.
+
+`toolCallsFromAnthropic` reads `tool_use` blocks. `toolCallsFromOpenAI` reads Chat Completions `tool_calls` and Responses API `function_call` items, and parses the JSON string in `arguments` — refusing, not repairing, one that does not parse.
+
+`npm run example` runs a scripted loop with an injected email in it: one forward allowed, one exfiltration blocked, no API key.
+
 ## Fail closed, everywhere
 
 - **An unlabelled argument is refused.** Unknown provenance is not trusted provenance — a string that came out of the model is not a trusted recipient.
 - **An undeclared argument is refused**, rather than assumed to be payload.
 - **A missing steering argument is refused.** The sink applies its own default, and the gate will never have looked at where the effect lands.
 - **`Object.hasOwn`, not `in`.** `'constructor' in tool.args` is true for any plain object, so an argument named `constructor` passes a check the tool never declared.
+- **Prototype-free accumulators.** On a plain object `approved['__proto__'] = value` sets a prototype, not a property, so a tool declaring an argument by that name was approved with the argument missing from the very record the sink is told to use.
 
 ## Nothing is trusted because it says so
 
@@ -91,6 +124,8 @@ The gate can only vouch for what it looked at. Re-reading the handles afterwards
 
 **Nothing propagates labels for you.** `derive` and `select` are called by the agent loop; this module cannot observe a computation it was not told about. A value read out with `unwrap()` and passed around raw has left the system, and the module will say so the next time it sees it (unlabelled → refused) but cannot follow it in between.
 
+**A Session knows only what it was shown.** Untrusted content the loop never passed to `observe` — a retrieved document pasted into the system prompt, a tool result from a call the gate was not asked about — leaves the model's next arguments labelled trusted. And one Session is one model context: a compacted or forked transcript has still read what it read.
+
 **`candidates` is asserted, not verified.** `select` takes the size of the collection on trust. A caller that passes `1` for a two-hundred-row lookup has told the gate the attacker had no choice.
 
 **Roles are declared, not inferred.** The gate cannot guess which arguments steer. Getting `to` and `body` the wrong way round inverts the entire policy for that tool.
@@ -117,7 +152,8 @@ Five rounds, and every finding was a way to make an attacker-chosen value look c
 
 ```bash
 npm install
-npm test   # 53 tests: implicit flow, label creep, laundering, forgery, mutation
+npm test          # 75 tests: implicit flow, label creep, laundering, forgery, mutation, sessions
+npm run example   # the agent loop above, end to end
 ```
 
 ## License
