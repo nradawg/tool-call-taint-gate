@@ -261,6 +261,27 @@ describe('failing closed', () => {
     expect(decision.reasons.map((each) => each.argument)).toContain('constructor');
   });
 
+  it('keeps an argument named __proto__ in what it approves', () => {
+    // A spec loaded from JSON can declare it, and a plain accumulator
+    // would turn the assignment into a prototype change: the call is
+    // approved and the steering argument is absent from `approved`.
+    const spec = JSON.parse(
+      '{"name":"fs.write","effect":"write","args":{"__proto__":{"role":"steering"},"data":{"role":"payload"}}}',
+    ) as ToolSpec;
+    const t = new Tracker();
+    const args = Object.create(null) as Record<string, unknown>;
+    args['__proto__'] = t.trusted({ path: '/tmp/out' });
+    args['data'] = t.trusted('hi');
+    const decision = gateWith(spec).check('fs.write', args);
+    expect(decision.allowed).toBe(true);
+    expect(Object.keys(decision.approved).sort()).toEqual(['__proto__', 'data']);
+    expect(Object.getOwnPropertyDescriptor(decision.approved, '__proto__')!.value).toEqual({
+      path: '/tmp/out',
+    });
+    expect(Object.keys(decision.labels).sort()).toEqual(['__proto__', 'data']);
+    expect(Object.getPrototypeOf(decision.approved)).toBe(Object.prototype);
+  });
+
   it('refuses a tool it does not know', () => {
     expect(() => new Gate().check('shell.exec', {})).toThrow(/No tool named/);
   });
